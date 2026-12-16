@@ -1,0 +1,34 @@
+# 构建与工具产物
+*.class
+*.log
+*.iml
+*.ipr
+*.iws
+.idea/
+.DS_Store
+.dart_tool/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+app.*.symbols
+app.*.map.json
+/android/app/debug
+/android/app/profile
+/android/app/release
+
+# Android 本地环境
+android/local.properties
+android/.gradle/
+android/.kotlin/
+android/captures/
+android/.cxx/
+
+# 签名文件，绝不入库
+key.properties
+**/*.keystore
+**/*.jks
+
+# 生成的插件注册代码
+**/GeneratedPluginRegistrant.java
