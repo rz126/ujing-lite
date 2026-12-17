@@ -1,6 +1,9 @@
 import 'package:figma_squircle/figma_squircle.dart';
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart' show InputDecoration, Material, MaterialType, OutlineInputBorder, TextField;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
@@ -144,10 +147,14 @@ class _ScannerPageState extends State<ScannerPage> with SingleTickerProviderStat
   Future<void> _submit(String code) async {
     final raw = code.trim();
     if (raw.isEmpty) {
-      showToast('请输入设备码', error: true);
+      showToast('请粘贴二维码内容或输入设备码', error: true);
       return;
     }
     if (_checking) return;
+    await _process(raw);
+  }
+
+  Future<void> _process(String raw) async {
     final state = AppScope.read(context);
     _handled = true;
     setState(() => _checking = true);
@@ -172,6 +179,61 @@ class _ScannerPageState extends State<ScannerPage> with SingleTickerProviderStat
       try {
         await _controller?.start();
       } catch (_) {}
+    }
+  }
+
+  Future<void> _pickFromGallery() async {
+    if (_checking) return;
+    XFile? file;
+    try {
+      file = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 2400, imageQuality: 95);
+    } catch (_) {
+      if (mounted) showToast('无法打开相册，请检查存储权限', error: true);
+      return;
+    }
+    if (file == null || !mounted) return;
+    setState(() => _checking = true);
+    try {
+      final capture = await _controller?.analyzeImage(
+        file.path,
+        formats: const [BarcodeFormat.qrCode, BarcodeFormat.code128, BarcodeFormat.ean13],
+      );
+      String? raw;
+      for (final b in capture?.barcodes ?? const <Barcode>[]) {
+        final v = b.rawValue;
+        if (v != null && v.trim().isNotEmpty) {
+          raw = v.trim();
+          break;
+        }
+      }
+      if (!mounted) return;
+      if (raw == null) {
+        setState(() => _checking = false);
+        showToast('图片里没有识别到二维码，请换一张清晰的图片', error: true);
+        return;
+      }
+      await _process(raw);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _checking = false);
+      showToast('图片识别失败，请换一张清晰的图片重试', error: true);
+    }
+  }
+
+  Future<void> _pasteFromClipboard() async {
+    try {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      final text = data?.text?.trim() ?? '';
+      if (!mounted) return;
+      if (text.isEmpty) {
+        showToast('剪贴板里没有可粘贴的内容', error: true);
+        return;
+      }
+      _manualCtrl.text = text;
+      if (_handled) setState(() => _handled = false);
+      showToast('已粘贴，请点击“确认并查询设备”');
+    } catch (_) {
+      if (mounted) showToast('读取剪贴板失败', error: true);
     }
   }
 
@@ -244,13 +306,31 @@ class _ScannerPageState extends State<ScannerPage> with SingleTickerProviderStat
                           children: [
                             Text('扫码洗衣', style: AppText.title(_white, size: 17)),
                             Text(
-                              _cameraFailed ? '相机不可用 · 可手动输入设备编号' : '对准机身二维码，自动识别设备',
+                              _cameraFailed ? '相机不可用 · 可粘贴二维码内容或输入设备码' : '对准二维码，或从相册选图 / 粘贴二维码内容',
                               style: AppText.caption(_muted, size: 11.5),
                             ),
                           ],
                         ),
                       ),
-                      if (showCamera)
+                      SIconButton(
+                        icon: LucideIcons.image,
+                        semanticLabel: '从相册选择图片扫码',
+                        background: _panel.withValues(alpha: 0.86),
+                        borderColor: _panelBorder,
+                        foreground: _white,
+                        onTap: _checking ? null : _pickFromGallery,
+                      ),
+                      const SizedBox(width: 6),
+                      SIconButton(
+                        icon: _manual ? LucideIcons.keyboardOff : LucideIcons.clipboardPaste,
+                        semanticLabel: _manual ? '收起手动输入' : '粘贴二维码内容',
+                        background: _panel.withValues(alpha: 0.86),
+                        borderColor: _panelBorder,
+                        foreground: _white,
+                        onTap: () => setState(() => _manual = !_manual),
+                      ),
+                      if (showCamera) ...[
+                        const SizedBox(width: 6),
                         SIconButton(
                           icon: _torch ? LucideIcons.zap : LucideIcons.zapOff,
                           semanticLabel: '闪光灯',
@@ -259,13 +339,14 @@ class _ScannerPageState extends State<ScannerPage> with SingleTickerProviderStat
                           foreground: _white,
                           onTap: _toggleTorch,
                         ),
+                      ],
                     ],
                   ),
                 ),
               ),
             ),
           ),
-          if (showCamera && !_manual)
+          if (showCamera && !_manual && !_cameraFailed)
             Positioned(
               left: 0,
               right: 0,
@@ -293,13 +374,16 @@ class _ScannerPageState extends State<ScannerPage> with SingleTickerProviderStat
               left: 0,
               right: 0,
               bottom: 0,
-              child: PaletteScope(
-                palette: AppPalette.dark,
-                child: SafeArea(
-                  top: false,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-                    child: _manualPanel(),
+              child: Padding(
+                padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+                child: PaletteScope(
+                  palette: AppPalette.dark,
+                  child: SafeArea(
+                    top: false,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                      child: _manualPanel(),
+                    ),
                   ),
                 ),
               ),
@@ -362,12 +446,12 @@ class _ScannerPageState extends State<ScannerPage> with SingleTickerProviderStat
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      _cameraFailed ? '相机不可用 · 手动输入设备码' : '手动输入设备码',
+                      _cameraFailed ? '无法使用相机 · 粘贴二维码内容' : '粘贴二维码内容 / 输入设备码',
                       style: AppText.bodyStrong(_white, size: 14),
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '设备码通常印在机身二维码旁',
+                      '没有相机权限时可以粘贴二维码整串内容，或输入机身设备码',
                       style: AppText.caption(_muted, size: 11.5),
                     ),
                   ],
@@ -385,24 +469,69 @@ class _ScannerPageState extends State<ScannerPage> with SingleTickerProviderStat
             ],
           ),
           const SizedBox(height: 12),
-          SField(
-            controller: _manualCtrl,
-            hint: '输入设备编号',
-            icon: LucideIcons.scanLine,
-            textInputAction: TextInputAction.done,
-            height: 52,
-            onChanged: (_) {
-              if (_handled) setState(() => _handled = false);
-            },
-            onSubmitted: _submit,
+          Material(
+            type: MaterialType.transparency,
+            child: TextField(
+              controller: _manualCtrl,
+              minLines: 1,
+              maxLines: 3,
+              style: AppText.small(_white, size: 14).copyWith(height: 1.45),
+              cursorColor: _white,
+              selectionControls: null,
+              decoration: InputDecoration(
+                hintText: '粘贴二维码内容，或输入机身设备码',
+                hintStyle: AppText.small(_muted, size: 13.5),
+                filled: true,
+                fillColor: const Color(0xFF202024),
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: _panelBorder),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: _panelBorder),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: _white, width: 1.4),
+                ),
+              ),
+              onChanged: (_) {
+                if (_handled) setState(() => _handled = false);
+              },
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '长按输入框可直接粘贴；二维码整串内容或纯设备码都可以。',
+            style: AppText.caption(_muted, size: 11).copyWith(height: 1.4),
           ),
           const SizedBox(height: 12),
-          SButton(
-            label: '确认并查询设备',
-            icon: LucideIcons.qrCode,
-            size: SButtonSize.md,
-            loading: _checking,
-            onPressed: _checking ? null : () => _submit(_manualCtrl.text),
+          Row(
+            children: [
+              Expanded(
+                child: SButton(
+                  label: '粘贴',
+                  icon: LucideIcons.clipboardPaste,
+                  variant: SButtonVariant.secondary,
+                  size: SButtonSize.md,
+                  onPressed: _checking ? null : _pasteFromClipboard,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 2,
+                child: SButton(
+                  label: '确认并查询设备',
+                  icon: LucideIcons.qrCode,
+                  size: SButtonSize.md,
+                  loading: _checking,
+                  onPressed: _checking ? null : () => _submit(_manualCtrl.text),
+                ),
+              ),
+            ],
           ),
         ],
       ),

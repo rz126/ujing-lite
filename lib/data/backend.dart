@@ -11,6 +11,24 @@ abstract class AppBackend {
 
   Future<ScanOutcome> scan(String qrCode);
   Future<ProgramInfo> fetchPrograms(String deviceId, {String? qrCode, String? serviceSubjectId});
+
+  /// 按经纬度查询附近的洗衣房（`GET stores/near`，原版参数名为 `lont`）。
+  Future<List<NearbyStore>> nearbyStores({
+    required double lat,
+    required double lng,
+    int page = 1,
+    int size = 10,
+    int scope = 2000,
+  });
+
+  /// 查询某家洗衣房下有哪些设备类型以及空闲数量。
+  Future<List<StoreDeviceTag>> storeDeviceTags(String storeId);
+
+  /// 某一机型暂无空闲时的预计等待分钟数。
+  Future<int> fetchWaitTime({required String storeId, required int deviceTypeId});
+
+  /// 按门店 + 设备类型获取程序信息；下单时由服务端安排一台同机型空闲机器。
+  Future<ProgramInfo> fetchProgramsByStore({required String storeId, required int deviceTypeId});
   Future<WashOrder> createOrder({
     required ProgramInfo info,
     required WashProgram program,
@@ -198,6 +216,68 @@ class LiveBackend implements AppBackend {
     final info = ProgramInfo.fromJson(data);
     if (info.deviceId.isEmpty) {
       throw ApiException('设备信息不完整，请重新扫码');
+    }
+    return info;
+  }
+
+  @override
+  Future<List<NearbyStore>> nearbyStores({
+    required double lat,
+    required double lng,
+    int page = 1,
+    int size = 10,
+    int scope = 2000,
+  }) async {
+    final data = await api.get('stores/near', query: {
+      'lat': lat,
+      'lont': lng,
+      'page': page,
+      'size': size,
+      'scope': scope,
+      'mode': 'BA',
+    });
+    final raw = data is Map ? (data['storeList'] ?? data['stores'] ?? data['list']) : data;
+    if (raw is! List) return const [];
+    return raw.map((e) => NearbyStore.fromJson(asMap(e))).where((s) => s.id.isNotEmpty).toList();
+  }
+
+  @override
+  Future<List<StoreDeviceTag>> storeDeviceTags(String storeId) async {
+    final data = asMap(await api.get('app/washer/store/info', query: {'storeId': storeId}));
+    final tags = asMapList(data['deviceTags']).map(StoreDeviceTag.fromJson).toList();
+    if (tags.isEmpty) return tags;
+    return Future.wait(tags.map((tag) async {
+      if (tag.idleNum > 0) return tag;
+      try {
+        final wait = await fetchWaitTime(storeId: storeId, deviceTypeId: tag.deviceTypeId);
+        return tag.copyWith(waitTime: wait);
+      } catch (_) {
+        return tag;
+      }
+    }));
+  }
+
+  @override
+  Future<int> fetchWaitTime({required String storeId, required int deviceTypeId}) async {
+    final data = asMap(await api.get('app/washer/store/waitTime', query: {
+      'storeId': storeId,
+      'deviceTypeId': deviceTypeId,
+    }));
+    return asInt(data['waitTime']) ?? 0;
+  }
+
+  @override
+  Future<ProgramInfo> fetchProgramsByStore({required String storeId, required int deviceTypeId}) async {
+    final data = asMap(await api.get('app/washer/devices/program/info', query: {
+      'storeId': storeId,
+      'deviceTypeId': deviceTypeId,
+    }));
+    if (data.isEmpty) {
+      throw ApiException('未获取到这家洗衣房的程序信息');
+    }
+    final info = ProgramInfo.fromJson(data);
+    if (info.storeId.isEmpty) {
+      throw ApiException('设备信息不完整，请稍后重试');
     }
     return info;
   }

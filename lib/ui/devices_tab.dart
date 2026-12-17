@@ -9,7 +9,8 @@ import '../core/squircle.dart';
 import '../core/toast.dart';
 import '../models/models.dart';
 import 'common.dart';
-import 'program_page.dart';
+import 'machine_page.dart';
+import 'nearby_page.dart';
 import 'scanner_page.dart';
 
 class DevicesTab extends StatelessWidget {
@@ -28,7 +29,7 @@ class DevicesTab extends StatelessWidget {
             Text('重命名设备', style: AppText.h2(pal.text, size: 19)),
             const SizedBox(height: 6),
             Text(
-              '${device.storeName} · ${device.deviceNo} 号机 · ${device.typeLabel}',
+              device.displayPlace,
               style: AppText.small(pal.textSecondary, size: 12.5),
             ),
             const SizedBox(height: 16),
@@ -79,7 +80,7 @@ class DevicesTab extends StatelessWidget {
     final ok = await showConfirmDialog(
       context,
       title: '移除缓存设备？',
-      message: '只会删除本机保存的设备与程序缓存，不影响平台上的设备，也不会删除历史订单。之后可以随时重新扫码添加。',
+      message: '只会删除本机保存的设备与程序缓存，不影响平台上的设备，也不会删除历史订单。之后可以随时重新扫码或扫描附近添加。',
       confirmLabel: '移除',
       destructive: true,
     );
@@ -94,16 +95,16 @@ class DevicesTab extends StatelessWidget {
       (ctx) {
         final pal = ctx.pal;
         return SSheetFrame(
-          title: device.alias.isNotEmpty ? device.alias : '${device.storeName} · ${device.deviceNo} 号机',
-          subtitle: '${device.storeName} · ${device.deviceNo} 号机 · ${device.typeLabel}',
+          title: device.displayName,
+          subtitle: device.displayPlace,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _MenuRow(
                 icon: LucideIcons.arrowUpRight,
-                label: '立即下单',
-                description: '刷新程序与价格，选择洗涤方案',
+                label: device.isReservation ? '选择机器下单' : '立即下单',
+                description: device.isReservation ? '进入该机型的机器列表，指定机器编号' : '刷新程序与价格，选择洗涤方案',
                 accent: true,
                 onTap: () => Navigator.of(ctx).pop('order'),
               ),
@@ -138,7 +139,7 @@ class DevicesTab extends StatelessWidget {
     if (!context.mounted) return;
     switch (action) {
       case 'order':
-        await openProgramPage(context, device.deviceId, initial: device.lastPrograms);
+        await openCachedDeviceEntry(context, device, initial: device.lastPrograms);
       case 'rename':
         await _rename(context, device);
       case 'remove':
@@ -164,6 +165,11 @@ class DevicesTab extends StatelessWidget {
               subtitle: devices.isEmpty ? '扫码添加常去的洗衣机' : '已在本机缓存 ${devices.length} 台设备',
               trailing: [
                 SIconButton(
+                  icon: LucideIcons.mapPin,
+                  semanticLabel: '定位扫描附近洗衣房',
+                  onTap: () => openNearbyPage(context),
+                ),
+                SIconButton(
                   icon: LucideIcons.qrCode,
                   semanticLabel: '扫码添加洗衣机',
                   background: pal.primary,
@@ -179,13 +185,27 @@ class DevicesTab extends StatelessWidget {
                 child: EmptyState(
                   icon: LucideIcons.washingMachine,
                   title: '还没有缓存的洗衣机',
-                  message: '扫描机身上的二维码后，设备会自动保存在本机。\n下次直接点开就能下单，无需再次扫码。',
-                  action: SButton(
-                    label: '扫码添加',
-                    icon: LucideIcons.qrCode,
-                    size: SButtonSize.md,
-                    expanded: false,
-                    onPressed: () => startScanFlow(context),
+                  message: '定位扫描附近洗衣房，进入洗衣机列表选择机型；\n也可以扫描机身上的二维码，设备会自动保存在本机。',
+                  action: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SButton(
+                        label: '定位扫描附近洗衣房',
+                        icon: LucideIcons.mapPin,
+                        size: SButtonSize.md,
+                        expanded: false,
+                        onPressed: () => openNearbyPage(context),
+                      ),
+                      const SizedBox(height: 10),
+                      SButton(
+                        label: '扫码添加',
+                        icon: LucideIcons.qrCode,
+                        variant: SButtonVariant.secondary,
+                        size: SButtonSize.md,
+                        expanded: false,
+                        onPressed: () => startScanFlow(context),
+                      ),
+                    ],
                   ),
                 ),
               )
@@ -199,7 +219,7 @@ class DevicesTab extends StatelessWidget {
                         padding: const EdgeInsets.only(bottom: 10),
                         child: DeviceCard(
                           device: d,
-                          onTap: () => openProgramPage(context, d.deviceId, initial: d.lastPrograms),
+                          onTap: () => openCachedDeviceEntry(context, d, initial: d.lastPrograms),
                           onMenu: () => _menu(context, d),
                         ),
                       ),
@@ -285,11 +305,15 @@ class DeviceCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final pal = context.pal;
     final hasAlias = device.alias.trim().isNotEmpty;
-    final title = hasAlias ? device.alias.trim() : '${device.storeName} · ${device.deviceNo} 号机';
-    final sub = hasAlias ? '${device.storeName} · ${device.deviceNo} 号机 · ${device.typeLabel}' : device.typeLabel;
+    final title = hasAlias
+        ? device.alias.trim()
+        : (device.isReservation ? device.storeName : device.displayPlace);
+    final sub = hasAlias
+        ? device.displayPlace
+        : (device.isReservation ? '${device.typeLabel} · 点击选择具体机器' : device.typeLabel);
     final meta = device.lastUsedAt != null
         ? '最近使用 ${relTime(device.lastUsedAt)}${device.lastProgramName != null ? ' · ${device.lastProgramName}' : ''}'
-        : '缓存于 ${relTime(device.lastSeenAt)}';
+        : (device.isReservation ? '附近洗衣房 · 保存于 ${relTime(device.lastSeenAt)}' : '缓存于 ${relTime(device.lastSeenAt)}');
     return Pressable(
       onTap: onTap,
       onLongPress: onMenu,

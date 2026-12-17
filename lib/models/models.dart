@@ -133,19 +133,19 @@ class AuthSession {
 
 /// ---------- Device & programs ----------
 const Map<int, String> kDeviceTypeNames = {
-  1: '波轮洗衣机',
-  2: '滚筒洗衣机',
+  1: '波轮机',
+  2: '滚筒机',
   3: '烘干机',
   4: '洗鞋机',
-  5: '大容量烘干机',
-  6: 'OTT 波轮机',
-  7: '10kg 滚筒机',
-  8: '9kg 烘干机',
-  9: '6.5kg 波轮机',
-  10: '新 10kg 滚筒机',
-  11: '10kg 干衣护理机',
-  12: '13KG LG 滚筒机',
-  13: '13KG LG 烘干机',
+  5: '饮水设备',
+  6: '大容量烘干机',
+  7: '空调插座',
+  8: 'OTT 波轮机',
+  9: '10kg 滚筒机',
+  10: '9kg 烘干机',
+  11: '6.5kg 波轮机',
+  12: '新 10kg 滚筒机',
+  13: '10kg 干衣护理机',
 };
 
 String deviceTypeLabel(int? id, [String? name]) {
@@ -153,7 +153,7 @@ String deviceTypeLabel(int? id, [String? name]) {
   return kDeviceTypeNames[id] ?? '洗衣机';
 }
 
-bool isDryerType(int? id) => const [3, 5, 8, 11, 13].contains(id);
+bool isDryerType(int? id) => const [3, 6, 10, 13].contains(id);
 
 /// 1 = 蓝牙（Nordic）；4/5 = NB + BLE 双模。它们都支持在线下单与在线开机
 /// （control/start），蓝牙只是近距离辅助通道，不能据此拒绝在线流程。
@@ -467,6 +467,185 @@ extension WashProgramCopy on WashProgram {
       );
 }
 
+/// ---------- Nearby stores ----------
+class StoreBadge {
+  final String name;
+  final int num;
+  final int access;
+
+  const StoreBadge({required this.name, this.num = 0, this.access = 0});
+
+  String get label {
+    switch (name) {
+      case '洗':
+        return '洗衣';
+      case '烘':
+        return '烘干';
+      case '鞋':
+        return '洗鞋';
+      default:
+        return name;
+    }
+  }
+
+  factory StoreBadge.fromJson(Map<String, dynamic> j) => StoreBadge(
+        name: asString(j['name']) ?? '',
+        num: asInt(j['num']) ?? 0,
+        access: asInt(j['access']) ?? 0,
+      );
+}
+
+class StoreDeviceTag {
+  final int deviceTypeId;
+  final String deviceTypeName;
+  final int totalNum;
+  final int idleNum;
+  final int waitTime;
+
+  const StoreDeviceTag({
+    required this.deviceTypeId,
+    this.deviceTypeName = '',
+    this.totalNum = 0,
+    this.idleNum = 0,
+    this.waitTime = 0,
+  });
+
+  String get label => deviceTypeLabel(deviceTypeId, deviceTypeName);
+
+  StoreDeviceTag copyWith({int? waitTime}) => StoreDeviceTag(
+        deviceTypeId: deviceTypeId,
+        deviceTypeName: deviceTypeName,
+        totalNum: totalNum,
+        idleNum: idleNum,
+        waitTime: waitTime ?? this.waitTime,
+      );
+
+  factory StoreDeviceTag.fromJson(Map<String, dynamic> j) => StoreDeviceTag(
+        deviceTypeId: asInt(j['deviceTypeId']) ?? 2,
+        deviceTypeName: asString(j['deviceTypeName']) ?? '',
+        totalNum: asInt(j['totalNum']) ?? 0,
+        idleNum: asInt(j['idleNum']) ?? 0,
+      );
+}
+
+class NearbyStore {
+  final String id;
+  final String name;
+  final String? serviceSubjectName;
+  final String? address;
+  final String? serviceSubjectId;
+  final double distance;
+  final int deviceNum;
+  final bool reservationEnabled;
+  final double? latitude;
+  final double? longitude;
+  final List<StoreBadge> badges;
+  final List<StoreDeviceTag> tags;
+
+  const NearbyStore({
+    required this.id,
+    required this.name,
+    this.serviceSubjectName,
+    this.address,
+    this.serviceSubjectId,
+    this.distance = 0,
+    this.deviceNum = 0,
+    this.reservationEnabled = false,
+    this.latitude,
+    this.longitude,
+    this.badges = const [],
+    this.tags = const [],
+  });
+
+  NearbyStore copyWith({List<StoreBadge>? badges, List<StoreDeviceTag>? tags}) => NearbyStore(
+        id: id,
+        name: name,
+        serviceSubjectName: serviceSubjectName,
+        address: address,
+        serviceSubjectId: serviceSubjectId,
+        distance: distance,
+        deviceNum: deviceNum,
+        reservationEnabled: reservationEnabled,
+        latitude: latitude,
+        longitude: longitude,
+        badges: badges ?? this.badges,
+        tags: tags ?? this.tags,
+      );
+
+  /// 非预约门店无法调用 `app/washer/store/info`，用 `stores/near` 返回的
+  /// `storeInfo`（洗/烘/鞋 的台数与空闲数）推算出可选机型。
+  List<StoreDeviceTag> get derivedTags {
+    final out = <StoreDeviceTag>[];
+    final seen = <int>{};
+    for (final b in badges) {
+      int? typeId;
+      var typeName = '';
+      switch (b.name) {
+        case '洗':
+          typeId = 1;
+          typeName = '波轮机';
+          break;
+        case '烘':
+          typeId = 6;
+          typeName = '大容量烘干机';
+          break;
+        case '鞋':
+          typeId = 4;
+          typeName = '洗鞋机';
+          break;
+        default:
+          break;
+      }
+      if (typeId == null || !seen.add(typeId)) continue;
+      final total = b.num > 0 ? b.num : 0;
+      final idle = b.access.clamp(0, total == 0 ? b.access : total);
+      out.add(StoreDeviceTag(
+        deviceTypeId: typeId,
+        deviceTypeName: typeName,
+        totalNum: total,
+        idleNum: idle,
+      ));
+    }
+    if (out.isEmpty && deviceNum > 0) {
+      out.add(StoreDeviceTag(
+        deviceTypeId: 1,
+        deviceTypeName: '波轮机',
+        totalNum: deviceNum,
+        idleNum: deviceNum,
+      ));
+    }
+    return out;
+  }
+
+  factory NearbyStore.fromJson(Map<String, dynamic> j) {
+    final subject = asMap(j['serviceSubject']);
+    final coordinates = j['coordinates'];
+    double? lng;
+    double? lat;
+    if (coordinates is List && coordinates.length >= 2) {
+      lng = asDouble(coordinates[0]);
+      lat = asDouble(coordinates[1]);
+    }
+    return NearbyStore(
+      id: asString(j['id'] ?? j['storeId']) ?? '',
+      name: asString(j['name'] ?? j['storeName']) ?? '附近洗衣房',
+      serviceSubjectName: asString(subject['name'] ?? j['serviceSubjectName']),
+      address: asString(subject['address'] ?? j['address']),
+      serviceSubjectId: asString(j['serviceSubjectId'] ?? subject['id']),
+      distance: asDouble(j['distance']) ?? 0,
+      deviceNum: asInt(j['deviceNum']) ?? 0,
+      reservationEnabled: asBool(j['reservationEnabled']),
+      latitude: lat,
+      longitude: lng,
+      badges: asMapList(j['storeInfo'])
+          .map(StoreBadge.fromJson)
+          .where((b) => b.name.isNotEmpty)
+          .toList(growable: false),
+      tags: const [],
+    );
+  }
+}
+
 class CachedDevice {
   final String deviceId;
   final String deviceNo;
@@ -506,8 +685,15 @@ class CachedDevice {
     this.lastPrograms,
   });
 
+  /// 附近扫描添加的“门店 + 设备类型”条目没有具体机器编号：
+  /// 服务端会在下单时安排一台同机型空闲机器，这里用带前缀的合成 ID 作为本地缓存键。
+  static const reservationPrefix = 'store:';
+  static String reservationId(String storeId, int deviceTypeId) => '$reservationPrefix$storeId:$deviceTypeId';
+
+  bool get isReservation => deviceId.startsWith(reservationPrefix);
   String get typeLabel => deviceTypeLabel(deviceTypeId, deviceTypeName);
-  String get defaultAlias => '$storeName · $deviceNo 号机';
+  String get displayPlace => isReservation ? '$storeName · $typeLabel' : '$storeName · $deviceNo 号机';
+  String get defaultAlias => displayPlace;
   String get displayName => alias.trim().isNotEmpty ? alias.trim() : defaultAlias;
   bool get isDryer => isDryerType(deviceTypeId);
 
@@ -552,14 +738,22 @@ class CachedDevice {
   }
 
   factory CachedDevice.fromProgramInfo(ProgramInfo info, {CachedDevice? previous, String? qrCode}) {
+    // 按门店 + 类型拉取程序时服务端不返回具体 machine id，保留缓存里的合成键，
+    // 这样设备列表中的“附近设备”条目不会被覆盖或丢失。
+    final keepReservation = previous?.isReservation == true || info.deviceId.isEmpty;
+    final key = keepReservation
+        ? (previous?.isReservation == true
+            ? previous!.deviceId
+            : CachedDevice.reservationId(info.storeId, info.deviceTypeId))
+        : info.deviceId;
     return CachedDevice(
-      deviceId: info.deviceId,
-      deviceNo: info.deviceNo,
-      storeId: info.storeId,
-      storeName: info.storeName,
+      deviceId: key,
+      deviceNo: keepReservation ? (previous?.deviceNo ?? '--') : info.deviceNo,
+      storeId: info.storeId.isNotEmpty ? info.storeId : previous?.storeId,
+      storeName: info.storeName.isNotEmpty ? info.storeName : (previous?.storeName ?? '未知洗衣房'),
       deviceTypeId: info.deviceTypeId,
-      deviceTypeName: info.deviceTypeName,
-      moduleType: info.moduleType,
+      deviceTypeName: info.deviceTypeName.isNotEmpty ? info.deviceTypeName : (previous?.deviceTypeName ?? ''),
+      moduleType: info.moduleType > 0 ? info.moduleType : (previous?.moduleType ?? 2),
       type: info.type,
       qrCode: qrCode ?? previous?.qrCode,
       macAddress: previous?.macAddress,
@@ -642,6 +836,36 @@ class CachedDevice {
       lastPrograms: lp is Map ? ProgramInfo.fromCache(asMap(lp)) : null,
     );
   }
+}
+
+/// 已知的某一台具体机器（来自历史订单或扫码缓存），用于指定机器下单。
+class KnownMachine {
+  final String deviceId;
+  final String deviceNo;
+  final String storeId;
+  final String storeName;
+  final int deviceTypeId;
+  final String deviceTypeName;
+  final int moduleType;
+  final int type;
+  final DateTime? lastUsedAt;
+  final bool cached;
+
+  const KnownMachine({
+    required this.deviceId,
+    required this.deviceNo,
+    required this.storeId,
+    required this.storeName,
+    required this.deviceTypeId,
+    this.deviceTypeName = '',
+    this.moduleType = 0,
+    this.type = 1,
+    this.lastUsedAt,
+    this.cached = false,
+  });
+
+  String get typeLabel => deviceTypeLabel(deviceTypeId, deviceTypeName);
+  String get displayNo => deviceNo.trim().isEmpty ? '--' : deviceNo.trim();
 }
 
 /// ---------- Scan ----------
