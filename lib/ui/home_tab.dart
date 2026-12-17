@@ -12,8 +12,9 @@ import '../models/models.dart';
 import 'cashier_sheet.dart';
 import 'common.dart';
 import 'devices_tab.dart';
+import 'machine_page.dart';
+import 'nearby_page.dart';
 import 'order_view.dart';
-import 'program_page.dart';
 import 'scanner_page.dart';
 
 class HomeTab extends StatelessWidget {
@@ -84,6 +85,50 @@ class HomeTab extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: active != null ? _ActiveOrderCard(order: active) : const _ScanHero(),
             ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+              child: Pressable(
+                onTap: () => openNearbyPage(context),
+                semanticLabel: '附近洗衣机',
+                pressedScale: 0.985,
+                child: SSurface(
+                  radius: Rd.xl,
+                  color: pal.surface,
+                  borderColor: pal.border,
+                  padding: const EdgeInsets.fromLTRB(12, 11, 10, 11),
+                  child: Row(
+                    children: [
+                      SSurface(
+                        width: 38,
+                        height: 38,
+                        radius: 13,
+                        color: pal.primarySoft,
+                        borderColor: const Color(0x00000000),
+                        child: Center(child: Icon(LucideIcons.mapPin, size: 18, color: pal.primary)),
+                      ),
+                      const SizedBox(width: 11),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('附近洗衣机', style: AppText.bodyStrong(pal.text, size: 14)),
+                            const SizedBox(height: 2),
+                            Text(
+                              '定位自动扫描附近可用机器，一键添加',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppText.caption(pal.textSecondary, size: 11.5),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Icon(LucideIcons.chevronRight, size: 18, color: pal.textTertiary),
+                    ],
+                  ),
+                ),
+              ),
+            ),
             SectionHeader(
               title: '我的洗衣机',
               actionLabel: devices.isNotEmpty ? '全部 ${devices.length} 台' : null,
@@ -101,7 +146,7 @@ class HomeTab extends StatelessWidget {
                             padding: const EdgeInsets.only(bottom: 10),
                             child: DeviceCard(
                               device: d,
-                              onTap: () => openProgramPage(context, d.deviceId, initial: d.lastPrograms),
+                              onTap: () => openCachedDeviceEntry(context, d, initial: d.lastPrograms),
                               onMenu: null,
                             ),
                           ),

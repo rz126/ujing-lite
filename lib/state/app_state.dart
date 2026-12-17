@@ -302,13 +302,271 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// 定位后分页拉取范围内的全部洗衣房（`stores/near` 每页 10 家，与原版一致）。
+  Future<List<NearbyStore>> nearbyStores({
+    required double lat,
+    required double lng,
+    int scope = 2000,
+    void Function(int found)? onProgress,
+  }) async {
+    final b = backend;
+    if (b == null) throw ApiException('请先登录');
+    const pageSize = 10;
+    const maxPages = 30;
+    try {
+      final all = <NearbyStore>[];
+      final seen = <String>{};
+      for (var page = 1; page <= maxPages; page++) {
+        List<NearbyStore> batch;
+        try {
+          batch = await b.nearbyStores(
+            lat: lat,
+            lng: lng,
+            page: page,
+            size: pageSize,
+            scope: scope,
+          );
+        } on UnauthorizedException {
+          rethrow;
+        } catch (_) {
+          if (page == 1) rethrow;
+          break;
+        }
+        var added = 0;
+        for (final store in batch) {
+          if (seen.add(store.id)) {
+            all.add(store);
+            added++;
+          }
+        }
+        onProgress?.call(all.length);
+        if (batch.length < pageSize || added == 0) break;
+        if (page < maxPages) {
+          await Future<void>.delayed(const Duration(milliseconds: 80));
+        }
+      }
+      return all;
+    } on UnauthorizedException catch (e) {
+      await _onUnauthorized(e);
+      rethrow;
+    }
+  }
+
+  /// 进入某家洗衣房时再按需加载该处的机型列表与空闲数量。
+  Future<List<StoreDeviceTag>> loadStoreTags(String storeId) async {
+    final b = backend;
+    if (b == null) throw ApiException('请先登录');
+    try {
+      return await b.storeDeviceTags(storeId);
+    } on UnauthorizedException catch (e) {
+      await _onUnauthorized(e);
+      rethrow;
+    }
+  }
+
+  /// 汇总某家洗衣房下已知的具体机器（来自本地缓存与历史订单）。
+  ///
+  /// U净 服务端没有“按门店查询全部机器编号”的接口，机器编号与 deviceId 只能
+  /// 通过扫描机身二维码（scanWasherCode）或历史订单获得，这里把两者合并去重。
+  Future<List<KnownMachine>> machinesForStore({
+    required String storeId,
+    required String storeName,
+    int? deviceTypeId,
+    int maxHistoryPages = 3,
+  }) async {
+    final map = <String, KnownMachine>{};
+    final targetName = storeName.trim();
+    for (final d in devices) {
+      if (d.isReservation) continue;
+      if (deviceTypeId != null && d.deviceTypeId != deviceTypeId) continue;
+      final matchStore = (d.storeId != null && d.storeId == storeId) || d.storeName.trim() == targetName;
+      if (!matchStore) continue;
+      map[d.deviceId] = KnownMachine(
+        deviceId: d.deviceId,
+        deviceNo: d.deviceNo,
+        storeId: d.storeId ?? storeId,
+        storeName: d.storeName,
+        deviceTypeId: d.deviceTypeId,
+        deviceTypeName: d.deviceTypeName,
+        moduleType: d.moduleType,
+        type: d.type,
+        lastUsedAt: d.lastUsedAt ?? d.lastSeenAt,
+        cached: true,
+      );
+    }
+    final b = backend;
+    if (b != null) {
+      for (var page = 1; page <= maxHistoryPages; page++) {
+        List<WashOrder> batch;
+        try {
+          batch = await b.historyOrders(page: page, size: 30);
+        } on UnauthorizedException catch (e) {
+          await _onUnauthorized(e);
+          break;
+        } catch (_) {
+          break;
+        }
+        for (final o in batch) {
+          final id = o.deviceId;
+          if (id == null || id.trim().isEmpty) continue;
+          if (deviceTypeId != null && o.deviceTypeId != deviceTypeId) continue;
+          if ((o.storeName ?? '').trim() != targetName) continue;
+          final existing = map[id];
+          final orderTime = o.createdAt;
+          final last = (existing?.lastUsedAt != null &&
+                  orderTime != null &&
+                  existing!.lastUsedAt!.isAfter(orderTime))
+              ? existing.lastUsedAt
+              : (orderTime ?? existing?.lastUsedAt);
+          map[id] = KnownMachine(
+            deviceId: id,
+            deviceNo: o.deviceNo?.trim().isNotEmpty == true
+                ? o.deviceNo!.trim()
+                : (existing?.deviceNo ?? '--'),
+            storeId: existing?.storeId ?? storeId,
+            storeName: existing?.storeName ?? targetName,
+            deviceTypeId: o.deviceTypeId ?? existing?.deviceTypeId ?? deviceTypeId ?? 2,
+            deviceTypeName: o.deviceTypeName ?? existing?.deviceTypeName ?? '',
+            moduleType: o.moduleType ?? existing?.moduleType ?? 0,
+            type: o.type ?? existing?.type ?? 1,
+            lastUsedAt: last,
+            cached: existing?.cached ?? false,
+          );
+        }
+        if (batch.length < 30) break;
+      }
+    }
+    final list = map.values.toList();
+    list.sort((a, b) {
+      final na = int.tryParse(a.deviceNo.replaceAll(RegExp(r'[^0-9]'), ''));
+      final nb = int.tryParse(b.deviceNo.replaceAll(RegExp(r'[^0-9]'), ''));
+      if (na != null && nb != null && na != nb) return na.compareTo(nb);
+      return a.deviceNo.compareTo(b.deviceNo);
+    });
+    return list;
+  }
+
+  /// 把附近洗衣房的所有机型保存到本地设备列表（每个机型一条“门店 + 机型”记录）。
+  Future<void> saveStoreDevices(NearbyStore store, List<StoreDeviceTag> tags) async {
+    if (tags.isEmpty) return;
+    final now = DateTime.now();
+    for (final tag in tags) {
+      final id = CachedDevice.reservationId(store.id, tag.deviceTypeId);
+      final existing = deviceById(id);
+      final device = CachedDevice(
+        deviceId: id,
+        deviceNo: existing?.deviceNo ?? '--',
+        storeId: store.id,
+        storeName: store.name,
+        deviceTypeId: tag.deviceTypeId,
+        deviceTypeName: tag.deviceTypeName.isNotEmpty ? tag.deviceTypeName : tag.label,
+        moduleType: existing?.moduleType ?? 0,
+        type: existing?.type ?? 1,
+        macAddress: existing?.macAddress,
+        qrCode: existing?.qrCode,
+        alias: existing?.alias ?? '',
+        supportsRemoteStart: true,
+        lastSeenAt: now,
+        lastUsedAt: existing?.lastUsedAt,
+        lastProgramName: existing?.lastProgramName,
+        lastPrice: existing?.lastPrice,
+        lastPrograms: existing?.lastPrograms,
+      );
+      _upsertDevice(device);
+    }
+    await cache.writeDevices(devices);
+    _notify();
+  }
+
+  /// 把指定的具体机器写入本地设备列表（来自历史订单或扫码）。
+  Future<CachedDevice> cacheKnownMachine(
+    KnownMachine machine, {
+    NearbyStore? store,
+    StoreDeviceTag? tag,
+  }) async {
+    final existing = deviceById(machine.deviceId);
+    final now = DateTime.now();
+    final storeId = machine.storeId.trim().isNotEmpty ? machine.storeId.trim() : store?.id;
+    final storeName = machine.storeName.trim().isNotEmpty
+        ? machine.storeName.trim()
+        : (store?.name ?? existing?.storeName ?? '未知洗衣房');
+    final device = CachedDevice(
+      deviceId: machine.deviceId,
+      deviceNo: machine.deviceNo.trim().isNotEmpty ? machine.deviceNo.trim() : (existing?.deviceNo ?? '--'),
+      storeId: (storeId != null && storeId.isNotEmpty) ? storeId : existing?.storeId,
+      storeName: storeName,
+      deviceTypeId: machine.deviceTypeId != 0
+          ? machine.deviceTypeId
+          : (existing?.deviceTypeId ?? tag?.deviceTypeId ?? 1),
+      deviceTypeName: machine.deviceTypeName.isNotEmpty
+          ? machine.deviceTypeName
+          : (existing?.deviceTypeName ?? tag?.deviceTypeName ?? ''),
+      moduleType: machine.moduleType > 0 ? machine.moduleType : (existing?.moduleType ?? 2),
+      type: machine.type,
+      macAddress: existing?.macAddress,
+      qrCode: existing?.qrCode,
+      alias: existing?.alias ?? '',
+      supportsRemoteStart: true,
+      lastSeenAt: now,
+      lastUsedAt: machine.lastUsedAt ?? existing?.lastUsedAt,
+      lastProgramName: existing?.lastProgramName,
+      lastPrice: existing?.lastPrice,
+      lastPrograms: existing?.lastPrograms,
+    );
+    _upsertDevice(device);
+    await cache.writeDevices(devices);
+    _notify();
+    return deviceById(machine.deviceId) ?? device;
+  }
+
+  /// 把附近扫描到的“门店 + 设备类型”加入本地缓存设备列表。
+  Future<CachedDevice> cacheNearbyDevice(NearbyStore store, StoreDeviceTag tag) async {
+    final id = CachedDevice.reservationId(store.id, tag.deviceTypeId);
+    final existing = deviceById(id);
+    final now = DateTime.now();
+    final device = CachedDevice(
+      deviceId: id,
+      deviceNo: existing?.deviceNo ?? '--',
+      storeId: store.id,
+      storeName: store.name,
+      deviceTypeId: tag.deviceTypeId,
+      deviceTypeName: tag.deviceTypeName.isNotEmpty ? tag.deviceTypeName : tag.label,
+      moduleType: existing?.moduleType ?? 0,
+      type: existing?.type ?? 1,
+      macAddress: existing?.macAddress,
+      qrCode: existing?.qrCode,
+      alias: existing?.alias ?? '',
+      supportsRemoteStart: true,
+      lastSeenAt: now,
+      lastUsedAt: existing?.lastUsedAt,
+      lastProgramName: existing?.lastProgramName,
+      lastPrice: existing?.lastPrice,
+      lastPrograms: existing?.lastPrograms,
+    );
+    _upsertDevice(device);
+    await cache.writeDevices(devices);
+    _notify();
+    return deviceById(id) ?? device;
+  }
+
   Future<ProgramInfo> loadPrograms(String deviceId) async {
     final b = backend;
     if (b == null) throw ApiException('请先登录');
     final prev = deviceById(deviceId);
     ProgramInfo info;
     try {
-      info = await b.fetchPrograms(deviceId, qrCode: prev?.qrCode, serviceSubjectId: prev?.lastPrograms?.serviceSubjectId);
+      if (prev != null && prev.isReservation) {
+        info = await b.fetchProgramsByStore(
+          storeId: prev.storeId ?? '',
+          deviceTypeId: prev.deviceTypeId,
+        );
+      } else {
+        info = await b.fetchPrograms(
+          deviceId,
+          qrCode: prev?.qrCode,
+          serviceSubjectId: prev?.lastPrograms?.serviceSubjectId,
+        );
+      }
     } on UnauthorizedException catch (e) {
       await _onUnauthorized(e);
       rethrow;
@@ -425,6 +683,7 @@ class AppState extends ChangeNotifier {
     required ProgramInfo info,
     required WashProgram program,
     required Map<String, LiquidOption> liquids,
+    String? deviceKey,
   }) async {
     final b = backend;
     if (b == null) throw ApiException('请先登录');
@@ -438,8 +697,9 @@ class AppState extends ChangeNotifier {
     _putOrder(order);
     focusOrderId = order.orderId;
     final now = DateTime.now();
+    final key = deviceKey ?? info.deviceId;
     devices = devices.map((d) {
-      if (d.deviceId != info.deviceId) return d;
+      if (d.deviceId != key) return d;
       return d.copyWith(
         lastUsedAt: now,
         lastProgramName: program.name,

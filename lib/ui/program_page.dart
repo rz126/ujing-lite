@@ -186,7 +186,12 @@ class _ProgramPageState extends State<ProgramPage> {
     }
     setState(() => _submitting = true);
     try {
-      final order = await AppScope.read(context).createOrder(info: info, program: program, liquids: Map.of(_liquids));
+      final order = await AppScope.read(context).createOrder(
+        info: info,
+        program: program,
+        liquids: Map.of(_liquids),
+        deviceKey: widget.deviceId,
+      );
       if (!mounted) return;
       Navigator.of(context).pushReplacement(
         AwPageRoute<void>(builder: (_) => OrderPage(orderId: order.orderId, autoCashier: true)),
@@ -205,7 +210,10 @@ class _ProgramPageState extends State<ProgramPage> {
     final program = _selectedProgram;
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
     final device = AppScope.of(context).deviceById(widget.deviceId);
-    final title = device?.displayName ?? (info != null ? '${info.storeName} · ${info.deviceNo} 号机' : '选择洗涤程序');
+    final title = device?.displayName ??
+        (info != null
+            ? (info.deviceId.isEmpty ? '${info.storeName} · ${info.typeLabel}' : '${info.storeName} · ${info.deviceNo} 号机')
+            : '选择洗涤程序');
     final subtitle = info != null ? '${info.typeLabel} · ${info.storeName}' : null;
 
     return ColoredBox(
@@ -380,7 +388,10 @@ class _ProgramPageState extends State<ProgramPage> {
                   children: [
                     Text(info.storeName, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppText.h2(pal.text, size: 19)),
                     const SizedBox(height: 4),
-                    Text('${info.deviceNo} 号机 · ${info.typeLabel}', style: AppText.small(pal.textSecondary, size: 13)),
+                    Text(
+                      info.deviceId.isEmpty ? '${info.typeLabel} · 已选机型' : '${info.deviceNo} 号机 · ${info.typeLabel}',
+                      style: AppText.small(pal.textSecondary, size: 13),
+                    ),
                   ],
                 ),
               ),

@@ -172,7 +172,7 @@ class MeTab extends StatelessWidget {
                 color: pal.surface,
                 borderColor: pal.border,
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-                child: const InfoRow(label: '版本号', value: '1.0.0'),
+                child: const InfoRow(label: '版本号', value: '1.0.2'),
               ),
             ),
             const SizedBox(height: Sp.xl),
